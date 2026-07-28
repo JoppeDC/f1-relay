@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>F1 Relay</title>
+<!-- Inline so no /favicon.ico round-trip happens, and no external fetch to be blocked. -->
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23eceef6'/><rect x='8' y='8' width='8' height='8' fill='%231c1e2a'/><rect x='16' y='16' width='8' height='8' fill='%231c1e2a'/></svg>" />
+<!--
+  Nocturne, light mode. Tokens and layout from the "Full page mock with state
+  matrix" design; dark mode deliberately not implemented.
+
+  The script drives the page through these hooks. A restyle only needs to keep
+  them; markup and CSS around them are free to change.
+
+    body[data-display]   RED SC VSC YELLOW CLEAR CHEQ IDLE — drives every
+                         state colour via the --sv/--sb/--st custom properties
+    body[data-stale]     "true" while the upstream F1 link is down
+    body[data-override]  "true" during an operator test broadcast
+    body[data-link]      this page's own socket: connecting | live | reconnecting
+
+    [data-state]         big display value
+    [data-meaning]       one-line gloss of the current state
+    [data-session]       "Meeting Name · Type"
+    [data-ts]            raw ISO timestamp of the last frame
+    [data-ago]           relative age of the last frame, ticks every second
+    [data-conn-label]    connection status word
+    [data-frame]         the JSON frame, rebuilt per message
+    [data-ws-url]        WebSocket URL
+    [data-copy]          click copies the WebSocket URL
+
+  Everything inside <main data-docs> is generated from src/public/protocol.md at
+  server start. Style it with CSS against plain elements; do not hand-author
+  markup there — it is overwritten.
+-->
+<style>
+:root {
+  color-scheme: light;
+  --pg:#eceef6; --sf:#fdfdff; --bd:#d5d9e6; --ln:#e4e7f1; --tx:#1c1e2a;
+  --t2:#494d60; --t3:#63677a; --t4:#5c6073; --cbg:#f4f5fb; --cbd:#dbdee9;
+  --ac:#574c96; --acb:#a79ce8; --acb2:#c9c2f2; --acbg:#f1effc; --acbg2:#e7e3fa;
+  --achi:#3f3572; --acs:#796cbf; --mono:#545a7a; --dtx:#3c4054; --icbg:#f0f1f9; --idlebg:#f2f3f9;
+  --chqbg:#eef0f6; --chqst:#b9bdca;
+  --clrbg:#e6f6ec; --clrtone:#166534;
+  --ylwbg:#fbf5da; --ylwtone:#5f4f05;
+  --scbg:#fdf2d8; --sctone:#654e05;
+  --vscbg:#fcf1de; --vsctone:#6b4a05;
+  --redbg:#fdeaea; --redtone:#9f1c1c;
+  --stalebd:#a16207; --stalebg:#fdf6e3;
+  --shadow-page: 0 18px 44px rgba(28,30,42,.14);
+  /* Inter is the design's typeface. It is not bundled — a self-hosted woff2
+     would be the only CSP-legal way in — so this resolves to system-ui unless
+     the reader happens to have Inter installed. */
+  --font-heading: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono-stack: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--pg); color: var(--tx); font-family: var(--font-body);
+       padding: 40px 20px; }
+@keyframes breathe { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
+@keyframes sweep { from { background-position: 0 0 } to { background-position: 28px 0 } }
+
+.page { max-width: 1040px; margin: 0 auto; background: var(--sf); border: 1px solid var(--bd);
+        border-radius: 10px; overflow: hidden; box-shadow: var(--shadow-page); }
+
+/* — masthead — */
+.masthead { display: flex; align-items: center; justify-content: space-between; gap: 24px;
+            padding: 18px 40px; border-bottom: 1px solid var(--ln); }
+.brand-row { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.brand { font: 500 15px/1 var(--font-heading); letter-spacing: .16em; color: var(--tx); }
+.tagline { font-size: 13px; color: var(--t3); }
+.masthead a { font-size: 13px; color: var(--ac); text-decoration: none;
+              border-bottom: 1px solid var(--acb2); padding-bottom: 1px; white-space: nowrap; }
+.masthead a:hover { color: var(--achi); border-bottom-color: var(--acs); }
+
+/* — status — */
+.status { padding: 40px 40px 36px; background: var(--sb, var(--idlebg));
+          border-bottom: 1px solid var(--ln); position: relative; }
+.status-rule { position: absolute; top: 0; left: 0; right: 0; height: 3px;
+               background: var(--sv, var(--t4)); opacity: .9; }
+.conn { display: flex; align-items: center; gap: 10px; margin-bottom: 26px; }
+.conn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--t3);
+            animation: breathe 2.6s ease-in-out infinite; }
+.kicker { font: 500 11px/1 var(--font-heading); letter-spacing: .13em;
+          text-transform: uppercase; color: var(--t3); }
+.status-main { display: flex; align-items: flex-start; gap: 32px; flex-wrap: wrap; }
+.state-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.state { font: 500 72px/0.9 var(--font-heading); letter-spacing: -.03em; color: var(--st, var(--t3)); }
+.meaning { margin-top: 16px; font-size: 15px; color: var(--t2); }
+.session { margin-top: 4px; font-size: 15px; color: var(--t3); min-height: 1.5em; }
+.stamp { margin-left: auto; display: flex; flex-direction: column; gap: 10px;
+         align-items: flex-end; text-align: right; padding-top: 6px; }
+.stamp-ts { font: 400 13px/1 var(--mono-stack); color: var(--t3); }
+.stamp-ago { font-size: 12px; color: var(--t4); }
+
+/* — modifier badges and banners — */
+.badge { display: none; font: 500 11px/1 var(--font-heading); letter-spacing: .13em;
+         text-transform: uppercase; border-radius: 4px; padding: 6px 9px; }
+.badge-stale { color: var(--sctone); border: 1px dashed var(--stalebd);
+               background: repeating-linear-gradient(135deg, rgba(161,98,7,.22) 0 8px, transparent 8px 16px); }
+.badge-override { color: var(--achi); border: 1px solid var(--acb); background: var(--acbg2); }
+.banner { display: none; margin-top: 26px; padding: 11px 14px; border-radius: 6px;
+          font-size: 13px; max-width: 620px; }
+.banner-stale { border: 1px solid var(--stalebd); border-left: 3px solid #f5b400;
+                background: var(--stalebg); color: var(--sctone); }
+.banner-override { border: 1px solid var(--acb); border-left: 3px solid var(--acs);
+                   background: var(--acbg); color: var(--achi); }
+body[data-stale="true"] .badge-stale,
+body[data-stale="true"] .banner-stale,
+body[data-override="true"] .badge-override,
+body[data-override="true"] .banner-override { display: block; }
+body[data-stale="true"] .badge-stale,
+body[data-override="true"] .badge-override { display: inline-block; }
+
+/* — per-state theming — */
+body[data-display="IDLE"]   { --sv: var(--t4);  --sb: var(--idlebg); --st: var(--t3); }
+body[data-display="CLEAR"]  { --sv: #22c55e;   --sb: var(--clrbg);  --st: var(--clrtone); }
+body[data-display="YELLOW"] { --sv: #facc15;   --sb: var(--ylwbg);  --st: var(--ylwtone); }
+body[data-display="SC"]     { --sv: #f5b400;   --sb: var(--scbg);   --st: var(--sctone); }
+body[data-display="VSC"]    { --sv: #f59e0b;   --sb: var(--vscbg);  --st: var(--vsctone); }
+body[data-display="RED"]    { --sv: #ef4444;   --sb: var(--redbg);  --st: var(--redtone); }
+body[data-display="CHEQ"]   { --sv: var(--tx); --sb: var(--chqbg);  --st: var(--tx); }
+/* A safety car is on track, a virtual one is not: solid rule versus a moving
+   dashed one. The designer made that the distinguishing mark, not just hue. */
+body[data-display="VSC"] .status-rule {
+  background: repeating-linear-gradient(90deg, #f59e0b 0 10px, transparent 10px 18px);
+  animation: sweep 1.6s linear infinite; }
+body[data-display="CHEQ"] .status-rule {
+  background: repeating-linear-gradient(90deg, var(--tx) 0 6px, var(--chqst) 6px 12px); }
+body[data-link="live"] .conn-dot { background: #22c55e; }
+body[data-link="reconnecting"] .conn-dot { background: #f5b400; }
+/* Upstream staleness outranks socket health, so this must stay last: the
+   connection to the relay is fine, but what it reports is no longer current. */
+body[data-stale="true"] .conn-dot { background: #f5b400; }
+body[data-stale="true"] .state { opacity: .72; }
+@media (prefers-reduced-motion: reduce) {
+  .conn-dot, body[data-display="VSC"] .status-rule { animation: none; }
+}
+
+/* — connect / frame panels — */
+.panels { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--ln); }
+.panel { padding: 28px 32px 28px 40px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.panel + .panel { padding: 28px 40px 28px 32px; border-left: 1px solid var(--ln); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.panel-note { font-size: 11.5px; color: var(--t4); }
+.url-row { display: flex; align-items: stretch; gap: 8px; }
+.url { flex: 1; min-width: 0; background: var(--cbg); border: 1px solid var(--cbd);
+       border-radius: 8px; padding: 11px 13px; font: 400 13.5px/1.3 var(--mono-stack);
+       color: var(--ac); overflow-x: auto; white-space: nowrap; }
+button { flex: 0 0 auto; background: transparent; border: 1px solid var(--acb); color: var(--ac);
+         border-radius: 8px; padding: 0 14px; font: 500 12.5px/1 var(--font-body); cursor: pointer; }
+button:hover { background: var(--acbg); color: var(--achi); }
+button:active { background: var(--acbg2); }
+button:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.hints { display: flex; flex-direction: column; gap: 7px; font-size: 13px; color: var(--t3); }
+.hints code { font-family: var(--mono-stack); color: var(--t3); }
+/* pre, not wrap: the indent is literal spaces, and a long meeting name should
+   scroll rather than break mid-string. */
+.frame { background: var(--cbg); border: 1px solid var(--cbd); border-radius: 8px;
+         padding: 14px 16px; font: 400 12.5px/1.85 var(--mono-stack); color: var(--t4);
+         overflow-x: auto; white-space: pre; }
+.frame .k { color: var(--mono); }
+.frame .v { color: var(--dtx); }
+.frame .n { color: var(--ac); }
+.frame .s { color: var(--st, var(--dtx)); }
+
+/* — generated protocol docs — */
+.docs { color: var(--dtx); font: 400 15px/1.65 var(--font-body); max-width: 74ch;
+        padding: 44px 40px 56px; }
+.docs h2 { font: 500 22px/1.25 var(--font-heading); color: var(--tx); margin: 44px 0 10px;
+           letter-spacing: -.01em; }
+.docs h2:first-child { margin-top: 0; }
+.docs h3 { font: 500 12px/1.3 var(--font-heading); color: var(--t3); margin: 30px 0 8px;
+           text-transform: uppercase; letter-spacing: .09em; }
+.docs p { margin: 0 0 12px; text-wrap: pretty; }
+.docs a { color: var(--ac); text-decoration: none; border-bottom: 1px solid var(--acb); }
+.docs a:hover { color: var(--achi); border-bottom-color: var(--acs); }
+.docs code { font: 400 13px/1.5 var(--mono-stack); color: var(--ac); background: var(--icbg);
+             border: 1px solid var(--cbd); border-radius: 4px; padding: 1px 5px; }
+.docs pre { background: var(--cbg); border: 1px solid var(--cbd); border-radius: 8px;
+            padding: 16px 18px; overflow-x: auto; margin: 0 0 14px; }
+.docs pre code { background: none; border: 0; padding: 0; color: var(--dtx);
+                 font-size: 12.5px; line-height: 1.7; }
+.docs table { border-collapse: collapse; width: 100%; margin: 0 0 16px; font-size: 13.5px;
+              display: block; overflow-x: auto; }
+.docs th { text-align: left; font: 500 11px/1 var(--font-heading); text-transform: uppercase;
+           letter-spacing: .09em; color: var(--t3); padding: 0 14px 8px 0;
+           border-bottom: 1px solid var(--cbd); white-space: nowrap; }
+.docs td { padding: 9px 14px 9px 0; box-shadow: inset 0 -1px 0 var(--ln); vertical-align: top;
+           color: var(--t2); }
+.docs td:first-child { color: var(--tx); white-space: nowrap; }
+.docs ul { margin: 0 0 12px; padding-left: 18px; }
+.docs li { margin-bottom: 5px; }
+.docs strong { color: var(--tx); font-weight: 500; }
+
+footer { padding: 0 40px 36px; font-size: 13px; color: var(--t4); }
+footer a { color: var(--ac); text-decoration: none; border-bottom: 1px solid var(--acb2); }
+
+/* — narrow — */
+@media (max-width: 760px) {
+  body { padding: 0; }
+  .page { border: 0; border-radius: 0; box-shadow: none; max-width: none; }
+  .masthead { padding: 14px 18px; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .brand-row { gap: 6px; flex-direction: column; }
+  .status { padding: 22px 18px 24px; }
+  .conn { margin-bottom: 18px; }
+  .state { font-size: 52px; }
+  .meaning, .session { font-size: 13.5px; }
+  .stamp { margin-left: 0; align-items: flex-start; text-align: left; padding-top: 18px; }
+  .panels { grid-template-columns: 1fr; }
+  .panel, .panel + .panel { padding: 18px; border-left: 0; }
+  .panel + .panel { border-top: 1px solid var(--ln); }
+  button { min-height: 44px; }
+  .docs { padding: 22px 18px 28px; font-size: 14px; }
+  .docs h2 { font-size: 19px; margin-top: 32px; }
+  footer { padding: 0 18px 28px; }
+}
+</style>
+</head>
+<body data-display="IDLE" data-stale="false" data-override="false" data-link="connecting">
+
+<div class="page">
+
+  <header class="masthead">
+    <div class="brand-row">
+      <span class="brand">F1&nbsp;RELAY</span>
+      <span class="tagline">Live F1 flag and session state over one WebSocket</span>
+    </div>
+    <a href="https://github.com/joppedc/f1-relay">github.com/joppedc/f1-relay</a>
+  </header>
+
+  <section class="status">
+    <div class="status-rule"></div>
+    <div class="conn">
+      <span class="conn-dot"></span>
+      <span class="kicker" data-conn-label>Connecting</span>
+    </div>
+    <div class="status-main">
+      <div style="min-width: 300px">
+        <div class="state-row">
+          <span class="state" data-state>IDLE</span>
+          <span class="badge badge-stale">Stale</span>
+          <span class="badge badge-override">Override · test</span>
+        </div>
+        <div class="meaning" data-meaning></div>
+        <div class="session" data-session></div>
+      </div>
+      <div class="stamp">
+        <div class="kicker">Last frame</div>
+        <div class="stamp-ts" data-ts>—</div>
+        <div class="stamp-ago" data-ago></div>
+      </div>
+    </div>
+    <div class="banner banner-stale">Upstream link to the F1 timing feed is down. This is the last
+      value received — treat it as unverified.</div>
+    <div class="banner banner-override">Operator test broadcast in progress. This state was set by
+      hand, not by the feed.</div>
+  </section>
+
+  <div class="panels">
+    <div class="panel">
+      <div class="kicker">Connect</div>
+      <div class="url-row">
+        <div class="url" data-ws-url></div>
+        <button data-copy type="button">Copy</button>
+      </div>
+      <div class="hints">
+        <div><code>GET /state</code> — one-shot poll, same JSON body</div>
+        <div><code>GET /llms.txt</code> — this protocol, machine-readable</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="kicker">Live frame</span>
+        <span class="panel-note">updates in place</span>
+      </div>
+      <div class="frame" data-frame>waiting…</div>
+    </div>
+  </div>
+
+  <main class="docs" data-docs>
+<!-- protocol-docs -->
+  </main>
+
+  <footer>Machine-readable copy of this reference: <a href="/llms.txt">/llms.txt</a></footer>
+</div>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const body = document.body;
+
+const MEANING = {
+  IDLE:   'No session running. The relay is connected and waiting.',
+  CLEAR:  'Track clear — session running.',
+  YELLOW: 'Yellow flag — hazard on track.',
+  SC:     'Safety car deployed.',
+  VSC:    'Virtual safety car.',
+  RED:    'Red flag — session stopped.',
+  CHEQ:   'Chequered flag — session finished.',
+};
+const CONN_LABEL = { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting' };
+
+// During IDLE the feed still names a session, but on its own that name cannot
+// be told apart from one about to start. Only these phases say which it is;
+// 'break' and 'suspended' are left bare because the named session is genuinely
+// the current one.
+const SESSION_PREFIX = {
+  pre: 'Next session',
+  finished: 'Last session',
+  finalised: 'Last session',
+  ended: 'Last session',
+};
+
+// Field -> span class, matching the mock's frame colouring: numbers and
+// booleans on the accent, display on the current state tone, rest neutral.
+const FRAME_CLASS = {
+  v: 'n', display: 's', track: 'v', session: 'v', type: 'v',
+  name: 'v', stale: 'n', override: 'n', ts: 'v',
+};
+const FRAME_LAYOUT = [['v', 'display'], ['track', 'session'], ['type', 'name'],
+                      ['stale', 'override'], ['ts']];
+
+const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+$('[data-ws-url]').textContent = wsUrl;
+
+$('[data-copy]').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  try {
+    // Requires a secure context; over plain http on a LAN this throws.
+    await navigator.clipboard.writeText(wsUrl);
+    btn.textContent = 'Copied';
+  } catch {
+    getSelection().selectAllChildren($('[data-ws-url]'));
+    btn.textContent = 'Select + copy';
+  }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+});
+
+function span(cls, text) {
+  const el = document.createElement('span');
+  el.className = cls;
+  el.textContent = text; // feed-sourced strings never touch innerHTML
+  return el;
+}
+
+function literal(key, value) {
+  if (value === null || value === undefined) return 'null';
+  return typeof value === 'string' ? `"${value}"` : String(value);
+}
+
+function renderFrame(s) {
+  const box = $('[data-frame]');
+  box.textContent = '';
+  FRAME_LAYOUT.forEach((keys, row) => {
+    const line = document.createElement('div');
+    line.append(row === 0 ? '{ ' : '  ');
+    keys.forEach((key, i) => {
+      line.append(span('k', `"${key}"`), ': ', span(FRAME_CLASS[key], literal(key, s[key])));
+      if (i < keys.length - 1) line.append(', ');
+    });
+    line.append(row === FRAME_LAYOUT.length - 1 ? ' }' : ',');
+    box.append(line);
+  });
+}
+
+function since(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+let last = null;
+
+function paintAge() {
+  if (!last) return;
+  const age = since(Date.now() - Date.parse(last.ts));
+  $('[data-ago]').textContent = last.stale ? `no update in ${age}` : `${age} ago`;
+}
+
+function applyState(s) {
+  last = s;
+  const key = Object.hasOwn(MEANING, s.display) ? s.display : 'IDLE';
+  body.dataset.display = key;
+  body.dataset.stale = String(s.stale === true);
+  body.dataset.override = String(s.override === true);
+  $('[data-state]').textContent = key;
+  $('[data-meaning]').textContent = MEANING[key];
+  // Feed-sourced strings — textContent only.
+  // The prefix only makes sense attached to something: on a cold start the
+  // phase can be known before the feed has named the session.
+  const session = [s.name, s.type].filter(Boolean).join(' · ');
+  $('[data-session]').textContent = session
+    ? [SESSION_PREFIX[s.session], session].filter(Boolean).join(' · ')
+    : '';
+  $('[data-ts]').textContent = s.ts;
+  renderFrame(s);
+  paintAge();
+}
+
+function setLink(status) {
+  body.dataset.link = status;
+  $('[data-conn-label]').textContent = CONN_LABEL[status];
+}
+
+let ws = null;
+let retryMs = 1000;
+let retryTimer = null;
+
+function connect() {
+  if (ws || document.hidden) return;
+  setLink(retryMs === 1000 ? 'connecting' : 'reconnecting');
+  ws = new WebSocket(wsUrl);
+  ws.onopen = () => { retryMs = 1000; setLink('live'); };
+  ws.onmessage = (e) => {
+    try { applyState(JSON.parse(e.data)); } catch { /* ignore malformed frame */ }
+  };
+  ws.onclose = () => {
+    ws = null;
+    setLink('reconnecting');
+    if (document.hidden) return;
+    retryTimer = setTimeout(connect, retryMs);
+    retryMs = Math.min(retryMs * 2, 30000);
+  };
+}
+
+// A backgrounded tab holds a subscriber slot it is not using; the relay caps
+// concurrent subscribers, and those slots belong to real devices.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(retryTimer);
+    if (ws) { ws.onclose = null; ws.close(); ws = null; }
+    setLink('reconnecting');
+  } else {
+    retryMs = 1000;
+    connect();
+  }
+});
+
+setInterval(paintAge, 1000);
+connect();
+</script>
+</body>
+</html>

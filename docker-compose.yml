@@ -1,0 +1,15 @@
+services:
+  f1-relay:
+    build: .
+    # Or pull the CI-built image instead of building locally:
+    # image: ghcr.io/joppedc/f1-relay:latest
+    ports:
+      - "8000:8000" # public feed endpoint — safe to port-forward
+      # Admin (debug UI + override) — LAN only, never forward. This publishes on
+      # every interface so other LAN machines can reach the debug UI; if you only
+      # ever use it from the Docker host, "127.0.0.1:8001:8001" is stricter.
+      - "8001:8001"
+    environment:
+      - LOG_LEVEL=info
+      # - ADMIN_HOSTS=f1.lan   # extra hostnames allowed on the admin port
+    restart: unless-stopped

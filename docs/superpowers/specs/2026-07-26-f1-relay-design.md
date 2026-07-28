@@ -167,3 +167,36 @@ One static page served from the process, no build step, live-updating over the s
 - Recording (timestamped JSONL of raw subscribed streams) + replay mode.
 - Auth for public exposure; per-lamp identity.
 - MQTT bridge if the community-endpoint scenario materializes.
+
+## Amendment — 2026-07-28: public hosting
+
+The deployment target changed from LAN-only to publicly hosted (community
+lamps subscribe over the internet), which supersedes parts of the v1 design:
+
+- **Listener split.** The single HTTP port is now two: a public listener
+  (`PORT`, default 8000) serving only `/ws`, `/state`, and `/healthz`, and an
+  admin listener (`ADMIN_PORT`, default 8001) serving the debug UI, `/debug`,
+  and `/override`. Only the public port is ever port-forwarded; the admin
+  surface is protected by network topology, not credentials. The admin
+  listener additionally validates `Host` (must be an IP literal, `localhost`,
+  or an `ADMIN_HOSTS` entry — defeats DNS rebinding) and rejects cross-origin
+  browser requests and WS upgrades.
+- **General-purpose feed.** The public surface is a client-agnostic live
+  status feed, not lamp-specific: subscribers are called subscribers
+  (`MAX_SUBSCRIBERS` env, `kind: "subscriber"` in `/debug`), and public
+  responses carry `Access-Control-Allow-Origin: *` so browser apps can consume
+  `/state` directly. The ESP32 lamp remains the reference client.
+- **Public hardening.** Public WS connections are capped
+  (`MAX_SUBSCRIBERS`, default 256) and inbound WS frames are limited to 1 KiB.
+- **Reconnect hardening.** The negotiate request now has a 15 s timeout. The
+  backoff resets on the first received payload rather than after negotiate, so
+  a persistent post-negotiate failure backs off properly. A failed Subscribe
+  (type-3 error completion) triggers reconnect, and a watchdog deadline
+  reconnects if no snapshot arrives within 30 s of the socket opening —
+  previously both cases left the relay looking connected with frozen state.
+- **CI/CD.** GitHub Actions runs build + tests on every push/PR and publishes
+  the image to GHCR on `main`; deployment is pulling that image into a
+  Proxmox LXC.
+- **Known caveat (unchanged).** `/override` still broadcasts to every
+  connected lamp, including community lamps. Acceptable while overrides are a
+  personal testing tool; revisit with per-lamp identity if that changes.

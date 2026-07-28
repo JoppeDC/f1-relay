@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>F1 Relay</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 14px/1.5 system-ui, sans-serif; background: #111; color: #eee;
+         max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.3rem; } h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; color: #aaa; }
+  .pill { display: inline-block; padding: .15rem .6rem; border-radius: 999px;
+          background: #333; margin-left: .5rem; font-size: .85rem; }
+  .pill.ok { background: #14532d; } .pill.bad { background: #7f1d1d; }
+  #display { font-size: 2rem; font-weight: 700; padding: 1rem; border-radius: .5rem;
+             text-align: center; background: #222; margin: .5rem 0; }
+  .RED { background: #b91c1c !important; } .SC, .YELLOW { background: #b45309 !important; color: #111; }
+  .VSC { background: #92400e !important; } .CLEAR { background: #15803d !important; }
+  .CHEQ { background: #eee !important; color: #111; } .IDLE { background: #222; color: #666; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: .25rem .75rem .25rem 0; border-bottom: 1px solid #2a2a2a; }
+  button { background: #333; color: #eee; border: 1px solid #555; border-radius: .35rem;
+           padding: .4rem .8rem; margin: 0 .35rem .35rem 0; cursor: pointer; }
+  button:hover { background: #444; }
+  code { color: #93c5fd; }
+</style>
+</head>
+<body>
+<h1>F1 Relay
+  <span class="pill" id="f1-status">…</span>
+  <span class="pill" id="ws-status">ui: connecting</span>
+</h1>
+
+<div id="display" class="IDLE">IDLE</div>
+<table id="info"></table>
+
+<h2>Override (hits every connected client, 30 s)</h2>
+<div id="override-buttons"></div>
+
+<h2>Connected clients</h2>
+<table id="clients"><thead><tr><th>Kind</th><th>IP</th><th>Since</th></tr></thead><tbody></tbody></table>
+
+<h2>State changes</h2>
+<table id="events"><thead><tr><th>Time</th><th>Field</th><th>From</th><th>To</th></tr></thead><tbody></tbody></table>
+
+<script>
+const DISPLAYS = ['RED', 'SC', 'VSC', 'YELLOW', 'CLEAR', 'CHEQ', 'IDLE'];
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '—').replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+for (const d of DISPLAYS) {
+  const b = document.createElement('button');
+  b.textContent = d;
+  b.onclick = () => fetch('/override', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ display: d, seconds: 30 }) });
+  $('override-buttons').appendChild(b);
+}
+const clear = document.createElement('button');
+clear.textContent = 'Clear override';
+clear.onclick = () => fetch('/override', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ display: null }) });
+$('override-buttons').appendChild(clear);
+
+function applyState(s) {
+  $('display').textContent = s.display + (s.override ? ' (override)' : '') + (s.stale ? ' (stale)' : '');
+  $('display').className = s.display;
+  $('info').innerHTML = ['track', 'session', 'type', 'name', 'ts']
+    .map((k) => `<tr><td>${k}</td><td><code>${esc(s[k])}</code></td></tr>`).join('');
+}
+
+function connectWs() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { $('ws-status').textContent = 'ui: live'; $('ws-status').className = 'pill ok'; };
+  ws.onmessage = (e) => { try { applyState(JSON.parse(e.data)); } catch { /* ignore malformed frame */ } };
+  ws.onclose = () => {
+    $('ws-status').textContent = 'ui: reconnecting'; $('ws-status').className = 'pill bad';
+    setTimeout(connectWs, 2000);
+  };
+}
+connectWs();
+
+async function poll() {
+  try {
+    const d = await (await fetch('/debug')).json();
+    const f1 = $('f1-status');
+    f1.textContent = `f1: ${d.f1.status} · reconnects ${d.f1.reconnects} · parse errors ${d.f1.parseErrors} · up ${d.uptimeS}s`;
+    f1.className = 'pill ' + (d.f1.status === 'connected' ? 'ok' : 'bad');
+    $('clients').tBodies[0].innerHTML = d.clients
+      .map((c) => `<tr><td>${esc(c.kind)}</td><td>${esc(c.ip)}</td><td>${esc(c.connectedAt)}</td></tr>`).join('');
+    $('events').tBodies[0].innerHTML = d.events.slice().reverse()
+      .map((e) => `<tr><td>${esc(e.ts)}</td><td>${esc(e.field)}</td><td>${esc(e.from)}</td><td>${esc(e.to)}</td></tr>`).join('');
+  } catch { /* server briefly away — next poll retries */ }
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>
