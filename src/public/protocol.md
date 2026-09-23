@@ -52,7 +52,7 @@ so applying one is a straight overwrite with nothing to reconcile.
 | `session` | string or null | Session phase. |
 | `type` | string or null | Session label, e.g. `Race`, `Qualifying`, `Practice 2`. |
 | `name` | string or null | Meeting name, e.g. `Hungarian Grand Prix`. |
-| `stale` | boolean | `true` while the relay's link to F1 is down. The values shown are last-known, not current. |
+| `stale` | boolean | `true` while the relay's link to F1 is down. The values shown are last-known, not current. Always `false` during an override. |
 | `override` | boolean | `true` while an operator test broadcast is active. Not a real session event. |
 | `ts` | string | Message timestamp, ISO 8601. |
 

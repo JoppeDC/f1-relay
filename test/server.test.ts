@@ -273,6 +273,26 @@ describe('RelayServer', () => {
     good.close();
   });
 
+  it('reports stale:false while an override is active, even with F1 down', async () => {
+    const f1 = fakeF1();
+    (f1 as { status: string }).status = 'reconnect_wait';
+    const down = new RelayServer(new StateStore(), f1, { publicPort: 0, adminPort: 0 });
+    await down.listen();
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${down.boundPublicPort}/ws`);
+      expect(await nextMessage(ws)).toMatchObject({ stale: true, override: false });
+      const overridden = nextMessage(ws);
+      down.setOverride('YELLOW', 30);
+      expect(await overridden).toMatchObject({ display: 'YELLOW', stale: false, override: true });
+      const cleared = nextMessage(ws);
+      down.setOverride(null, 0);
+      expect(await cleared).toMatchObject({ display: 'IDLE', stale: true, override: false });
+      ws.close();
+    } finally {
+      await down.close();
+    }
+  });
+
   it('broadcasts only when the stale flag flips, not on every status event', async () => {
     const f1 = fakeF1();
     const damped = new RelayServer(new StateStore(), f1, { publicPort: 0, adminPort: 0 });

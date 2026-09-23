@@ -128,7 +128,9 @@ export class RelayServer {
       const stale = this.f1.status !== 'connected';
       if (stale === this.lastStale) return;
       this.lastStale = stale;
-      this.broadcast();
+      // An active override pins stale to false, so the message is unchanged;
+      // clearing the override broadcasts the real value.
+      if (!this.override) this.broadcast();
     });
   }
 
@@ -154,7 +156,10 @@ export class RelayServer {
       session: s.session,
       type: s.type,
       name: s.name,
-      stale: this.f1.status !== 'connected',
+      // An override is the operator vouching for `display`, so it is never
+      // stale — otherwise lamps that age out stale state would mask the very
+      // test broadcast meant to exercise them outside a live session.
+      stale: this.override === null && this.f1.status !== 'connected',
       override: this.override !== null,
       ts: new Date().toISOString(),
     };
